@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Weibo tide",
+    "description": "Brings Weibo into DSH: hot search, trending feed, posts, comments, profiles, likes, posting, DMs and follows. v0.2 adds a history wall, memory, diary, comment-section guard and reasoned like bookkeeping; v0.3 adds model intelligence; v0.4 adds in-panel QR login, local model key storage, master pause/quiet hours and a wake channel for the responsible session."
+  }
+}

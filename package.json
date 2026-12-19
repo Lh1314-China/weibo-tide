@@ -1,0 +1,72 @@
+{
+  "name": "weibo-tide",
+  "version": "0.4.0",
+  "description": "微博潮 —— 把微博 H5 接口接进 DSH：热搜、热门流、详情、评论、用户、点赞、私信、关注；支持自动巡检、历史墙、记忆、日记、评论区守护、模型智能挑选与价值判断、面板扫码登录、模型密钥、总闸/静默时段与负责会话唤醒。",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.jpg",
+    "./package.json": "./package.json"
+  },
+  "icon": "./icon.jpg",
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.jpg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "author": "Lh1314-China",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lh1314-China/weibo-tide.git"
+  },
+  "homepage": "https://github.com/Lh1314-China/weibo-tide#readme",
+  "bugs": {
+    "url": "https://github.com/Lh1314-China/weibo-tide/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "weibo",
+    "weibo-api",
+    "hot-search",
+    "feed",
+    "comment",
+    "dm",
+    "patrol",
+    "auto-run",
+    "comment-guard",
+    "diary",
+    "memory",
+    "ai",
+    "llm",
+    "qwen",
+    "zhipu"
+  ]
+}
