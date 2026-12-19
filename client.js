@@ -427,12 +427,14 @@ window.__ModuleLoader__.load({
     }
 
     // ── 网络小封装（只走 /__weibo/*）──────────────────────────
-    async function postJson(path, body) {
-      const r = await fetch(path, {
+    async function postJson(path, body, timeoutMs) {
+      const init = {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body || {}),
-      })
+      }
+      if (timeoutMs) init.signal = AbortSignal.timeout(timeoutMs)
+      const r = await fetch(path, init)
       const j = await r.json().catch(() => null)
       if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status))
       if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('返回不是合法 JSON')
@@ -949,6 +951,7 @@ window.__ModuleLoader__.load({
       const loginTimerRef = React.useRef(null)
       const loginPollCountRef = React.useRef(0)
       const loginPollingRef = React.useRef(false)
+      const loginFailRef = React.useRef(0)
       // v0.4.0：模型密钥（只写不回显）
       const [keyInput, setKeyInput] = React.useState('')
       const [keyBusy, setKeyBusy] = React.useState(false)
@@ -986,7 +989,10 @@ window.__ModuleLoader__.load({
           loginTimerRef.current = null
         }
       }, [])
-      React.useEffect(() => () => { stopLoginTimer() }, [stopLoginTimer])
+      React.useEffect(() => () => {
+        stopLoginTimer()
+        loginPollingRef.current = false
+      }, [stopLoginTimer])
 
       React.useEffect(() => {
         if (d.modelStatus) setModelStatus(d.modelStatus)
@@ -1093,6 +1099,8 @@ window.__ModuleLoader__.load({
       const startQr = async () => {
         if (dis || loginBusy) return
         stopLoginTimer()
+        loginPollingRef.current = false
+        loginFailRef.current = 0
         setLoginBusy(true)
         setLoginMsg(null)
         setLoginQr(null)
@@ -1100,7 +1108,7 @@ window.__ModuleLoader__.load({
           const j = await postJson('/__weibo/login/start', {})
           if (!j || !j.qrid || !j.qr) throw new Error('返回缺少二维码')
           setLoginQr({ qrid: j.qrid, qr: j.qr, scanUrl: j.scanUrl || '' })
-          setLoginMsg({ ok: true, text: '手机微博 → 我的 → 扫一扫' })
+          setLoginMsg({ ok: true, text: '手机微博 → 我的 → 扫一扫（请直接扫面板里的码）' })
           loginPollCountRef.current = 0
           const qrid = j.qrid
           loginTimerRef.current = setInterval(async () => {
@@ -1114,7 +1122,8 @@ window.__ModuleLoader__.load({
             }
             loginPollingRef.current = true
             try {
-              const p = await postJson('/__weibo/login/poll', { qrid })
+              const p = await postJson('/__weibo/login/poll', { qrid }, 12000)
+              loginFailRef.current = 0
               const st = String((p && p.state) || '')
               if (st === 'scanned') {
                 setLoginMsg({ ok: true, text: '已扫描，请在手机上确认' })
@@ -1130,7 +1139,7 @@ window.__ModuleLoader__.load({
                 } else {
                   setLoginMsg({ ok: true, text: '扫码登录成功' })
                   if (notify) notify('ok', '✅ 扫码登录成功')
-                  if (onRefresh) await onRefresh()
+                  try { if (onRefresh) await onRefresh() } catch { /* 刷新失败不影响成功提示 */ }
                 }
               } else if (st === 'waiting') {
                 setLoginMsg({ ok: true, text: '等待扫码…（手机微博 → 我的 → 扫一扫）' })
@@ -1138,8 +1147,14 @@ window.__ModuleLoader__.load({
                 setLoginMsg({ ok: true, text: '等待扫码…' })
               }
             } catch (e) {
-              stopLoginTimer()
-              setLoginMsg({ ok: false, text: '轮询失败：' + errText(e) })
+              loginFailRef.current += 1
+              if (loginFailRef.current >= 3) {
+                stopLoginTimer()
+                setLoginQr(null)
+                setLoginMsg({ ok: false, text: '轮询连续失败，已停止：' + errText(e) + '（可重新点「扫码登录」）' })
+              } else {
+                setLoginMsg({ ok: true, text: '网络抖动，继续等待…（' + loginFailRef.current + '/3）' })
+              }
             } finally {
               loginPollingRef.current = false
             }
@@ -1373,7 +1388,7 @@ window.__ModuleLoader__.load({
                   style: { display: 'block', width: 220, height: 220, imageRendering: 'pixelated', borderRadius: 8, border: '1px solid var(--wt-border)' },
                 }),
                 h('div', { key: 'qhint', className: 'wt-sethint', style: { marginTop: 6 } },
-                  '手机微博 → 我的 → 扫一扫（二维码过期请重新点扫码）'),
+                  '手机微博 → 我的 → 扫一扫（请直接扫面板里的码；二维码过期请重新点「扫码登录」）'),
               ])
             : null,
         ]),
