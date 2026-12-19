@@ -1734,7 +1734,7 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
     }),
 
     '/__weibo/runlog': route(async ({ req }) => {
-      const url = new URL(req?.url ?? '/', 'http://localhost')
+      const url = new URL(req?.url ?? '/', 'http://127.0.0.1')
       const nRaw = Number(url.searchParams.get('n') || 20)
       const n = Math.max(1, Math.min(100, Number.isFinite(nRaw) ? Math.floor(nRaw) : 20))
       const entries = await readRunLog(dataDirOf(config), { limit: n })
@@ -1743,7 +1743,7 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
 
     '/__weibo/archive': route(async ({ req }) => {
       const dir = dataDirOf(config)
-      const url = new URL(req?.url ?? '/', 'http://localhost')
+      const url = new URL(req?.url ?? '/', 'http://127.0.0.1')
       const month = String(url.searchParams.get('month') ?? '').trim()
       const months = await listArchiveMonths(dir)
       if (month) {

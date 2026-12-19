@@ -1017,8 +1017,10 @@ window.__ModuleLoader__.load({
           const r = await fetch('/__weibo/model/routes')
           const j = await r.json().catch(() => null)
           if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status))
-          if (!j || typeof j !== 'object' || j.error) throw new Error((j && j.error) || '返回不是合法 JSON')
-          if (!j.ok) throw new Error('返回结构不对')
+          if (!j || typeof j !== 'object') throw new Error('返回不是合法 JSON')
+          if (!j.ok) throw new Error((j && j.error) || '返回结构不对')
+          // 注意：routeStatus 在没有可用线路时是正常 200 {ok:true,error}，error 只是给用户看的提示，
+          // 不能把它当成请求失败，否则宿主默认/发现线路列表整块不显示。
           setRoutesInfo(j)
         } catch (e) {
           setRoutesErr('线路读取失败：' + errText(e))
