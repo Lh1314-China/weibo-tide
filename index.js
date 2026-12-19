@@ -9,9 +9,11 @@
  *   ③ 输出有界：列表默认截断并标明总数，详情不带原始 JSON。
  * ============================================================================
  */
-import { join, dirname } from 'node:path'
+import { join, dirname, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 
 import { Auth } from './lib/auth.js'
 import { WeiboApi } from './lib/api.js'
@@ -53,10 +55,29 @@ const textOutput = {
   ],
 }
 
-/** 数据目录：config.dataDir 优先，否则用包目录下的 data/ */
+/**
+ * 数据目录解析：
+ *   ① config.dataDir 显式指定 → 直接用；
+ *   ② 旧版兼容：包目录下已有 data/（旧版本默认位置）且新的家目录还不存在时沿用旧目录，数据不丢；
+ *   ③ 默认：$DSH_HOME/weibo-tide（DSH_HOME 未设则 ~/.dsh/weibo-tide）——
+ *      放在用户目录而不是 npm 包目录里，升级/重装插件不会把 cookie、设置、密钥冲掉。
+ */
+function defaultDataDir() {
+  const envHome = String(process.env.DSH_HOME ?? '').trim()
+  const dshHome = envHome && isAbsolute(envHome) ? envHome : join(homedir(), '.dsh')
+  return join(dshHome, 'weibo-tide')
+}
 function dataDirOf(config) {
   const raw = String(config?.dataDir ?? '').trim()
-  return raw || join(PKG_DIR, 'data')
+  if (raw) return raw
+  const homeDir = defaultDataDir()
+  const legacy = join(PKG_DIR, 'data')
+  try {
+    if (!existsSync(homeDir) && existsSync(legacy)) return legacy
+  } catch {
+    /* 探测失败就按新默认走 */
+  }
+  return homeDir
 }
 
 /** 懒加载的登录态 + 接口实例 */

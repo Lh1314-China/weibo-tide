@@ -2562,14 +2562,20 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('sidebar.panellist', () =>
-          ctx.slots.register(
+        // 兼容新旧宿主：优先 ctx.get('slots')，拿不到再退回 ctx.slots
+        const slots = (typeof ctx.get === 'function' ? ctx.get('slots') : undefined) || ctx.slots
+        if (!slots) {
+          console.warn('[weibo-tide] 拿不到 slots 服务，面板未注册')
+          return
+        }
+        slots.inject('sidebar.panellist', () =>
+          slots.register(
             { name: 'sidebar.panellist', id: PANEL_ID, order: 86, label: '微博潮' },
             () => h(TideIcon),
           ),
         )
-        ctx.slots.inject('main', () =>
-          ctx.slots.register({ name: 'main', key: PANEL_ID }, () => h(Panel)),
+        slots.inject('main', () =>
+          slots.register({ name: 'main', key: PANEL_ID }, () => h(Panel)),
         )
       },
     }
