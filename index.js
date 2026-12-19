@@ -20,11 +20,13 @@ import { WeiboApi } from './lib/api.js'
 import { loadSettings, saveSettings, normalize, SESSION_ID_RE } from './lib/settings.js'
 import { loadPatrolState, runPatrol } from './lib/patrol.js'
 import { readHistory, readMemory, backfillFromMemory } from './lib/history.js'
-import { dayKey, readDiary, readSay } from './lib/diary.js'
-import { likeState, recordLike, recordUndo } from './lib/likes.js'
-import { runGuard, loadGuardState, readGuardLog, appendGuardLog } from './lib/guard.js'
+import { dayKey, readDiary, readSay, readArchive, listArchiveMonths } from './lib/diary.js'
+import { likeState, recordLike, recordUndo, favState, recordFav, recordFavUndo } from './lib/likes.js'
+import { runGuard, loadGuardState, saveGuardState, readGuardLog, appendGuardLog } from './lib/guard.js'
 import { createLocks } from './lib/lock.js'
-import { testModel, keyStatus, setModelKey, clearModelKey } from './lib/model.js'
+import { testModel, keyStatus, routeStatus, setModelKey, clearModelKey, bindUnboundModelKey } from './lib/model.js'
+import { currentRisk, clearRisk } from './lib/risk.js'
+import { readRunLog } from './lib/runlog.js'
 import { startLogin, pollLogin } from './lib/login.js'
 import {
   inQuietHours,
@@ -95,7 +97,10 @@ function getApi(config) {
     apiPromise = (async () => {
       const auth = new Auth({ cookiePath: join(dataDirOf(config), 'weibo-cookies.json') })
       await auth.load()
-      return new WeiboApi(auth)
+      return new WeiboApi(auth, {
+        dataDir: dataDirOf(config),
+        riskSettings: async () => await loadSettings(dataDirOf(config)),
+      })
     })()
     // 加载失败要让下一次重试，不能把失败缓存成永久状态
     apiPromise.catch(() => {
@@ -579,6 +584,33 @@ export function apply(ctx, config) {
     },
   })
 
+  // ── 收藏 / 取消收藏 ─────────────────────────────────────
+  register({
+    name: 'weibo_fav',
+    description:
+      '收藏或取消收藏一条微博。fav 不填默认收藏；取消收藏传 fav=false。真实写操作；风控冷却中会直接拒绝。',
+    parameters: {
+      mid: { type: 'string', description: '微博 mid', required: true },
+      fav: { type: 'boolean', description: 'true 收藏（默认），false 取消收藏。', default: true },
+    },
+    output: textOutput,
+    async execute(args) {
+      const mid = String(args?.mid ?? '').trim()
+      if (!mid) throw new Error('缺 mid')
+      const on = !(args?.fav === false || args?.fav === 'false' || args?.fav === 0 || args?.fav === '0')
+      const dir = dataDirOf(config)
+      const api = await getApi(config)
+      if (on) {
+        await api.favorite(mid)
+        await recordFav(dir, { mid, ok: true, reason: '工具手动收藏', rule: 'manual' })
+        return { ok: true, mid, favorited: true }
+      }
+      await api.unfavorite(mid)
+      await recordFavUndo(dir, { mid, ok: true, reason: '工具手动取消收藏' })
+      return { ok: true, mid, favorited: false }
+    },
+  })
+
   // ── 收件箱：待处理事件（v0.4.0 唤醒通道的队列） ────────
   register({
     name: 'weibo_inbox_pending',
@@ -947,11 +979,19 @@ async function buildState(config) {
   const cfg = await api.auth.fetchConfig()
   const settings = await loadSettings(dataDirOf(config))
   const patrol = await loadPatrolState(dataDirOf(config))
+  const rk = currentRisk(dataDirOf(config))
   const out = {
     login: { login: cfg.login, uid: cfg.uid, name: '' },
     settings,
     patrol,
     cookies: api.auth.jar.size,
+    risk: {
+      cooling: Boolean(rk.cooling),
+      until: rk.until || '',
+      reason: rk.reason || '',
+      remainingMs: Number(rk.remainingMs) || 0,
+      cooldownMinutes: Number(settings.riskCooldownMinutes) || 30,
+    },
     hot: [],
     feed: [],
     at: new Date().toISOString(),
@@ -977,6 +1017,7 @@ async function buildState(config) {
       reposts: p.stats.reposts,
       comments: p.stats.comments,
       likes: p.stats.likes,
+      favorited: !!p.favorited,
     }))
   } catch (e) {
     out.feedError = String(e?.message ?? e)
@@ -1009,6 +1050,44 @@ async function buildPond(config, limit = 120) {
   const pst = await loadPatrolState(dir)
   const guardLog = await readGuardLog(dir)
   const likeSt = await likeState(dir)
+  const favSt = await favState(dir)
+  const rk = currentRisk(dir)
+
+  // 评论复核状态：优先读 guard-state.json 的 answered[].verify，旧数据回退到 verify 日志
+  let guardState = null
+  try {
+    guardState = await loadGuardState(dir)
+  } catch (e) {
+    guardState = null
+    console.warn('[weibo-tide] 读守护状态失败（复核状态留空）：' + String(e?.message ?? e))
+  }
+  const answeredMap =
+    guardState && guardState.answered && typeof guardState.answered === 'object' ? guardState.answered : {}
+  const verifyEvents = new Map()
+  for (const e of guardLog) {
+    if (e && e.type === 'verify' && e.commentId) verifyEvents.set(String(e.commentId), e)
+  }
+  const verifyOf = (commentId) => {
+    const cid = String(commentId ?? '')
+    if (!cid) return null
+    const fromState = answeredMap[cid]?.verify
+    if (fromState && typeof fromState === 'object') {
+      return {
+        ok: fromState.ok === true,
+        at: String(fromState.at ?? ''),
+        ...(fromState.ok === true ? { found: fromState.found === true } : {}),
+        ...(fromState.error ? { error: String(fromState.error) } : {}),
+      }
+    }
+    const ev = verifyEvents.get(cid)
+    if (!ev) return null
+    return {
+      ok: ev.ok === true,
+      at: String(ev.ts ?? ''),
+      ...(ev.ok === true ? { found: ev.found === true } : {}),
+      ...(ev.error ? { error: String(ev.error) } : {}),
+    }
+  }
 
   const repliedMids = new Set()
   for (const e of guardLog) {
@@ -1033,6 +1112,9 @@ async function buildPond(config, limit = 120) {
     valueNote: String(e.valueNote ?? ''),
     replied: repliedMids.has(String(e.mid ?? '')),
     liked: likeSt.liked.has(String(e.mid ?? '')),
+    favorited:
+      favSt.faved.has(String(e.mid ?? '')) ||
+      (e.favorited === true && !favSt.decided.has(String(e.mid ?? ''))),
   }));
 
   const totalItems = allItems.length;
@@ -1104,10 +1186,13 @@ async function buildPond(config, limit = 120) {
         quote: q.text || '',
         text: r.text || '',
         commentId: r.commentId ? String(r.commentId) : '',
+        // 复核状态：旧数据没有就是 null
+        verify: verifyOf(r.commentId),
         // 失败原因只在有值时带上，别让路由冒烟里出现空的 error 字段
         ...(r.error ? { error: String(r.error) } : {}),
       };
     });
+  const repliesVerified = replies.filter((r) => r.ok && r.verify && r.verify.ok === true && r.verify.found === true).length;
 
   // 账号信息：失败记 accountError，不拖垮整包
   let account = { login: false, uid: '', name: '' };
@@ -1151,6 +1236,8 @@ async function buildPond(config, limit = 120) {
       picked: pickedCount,
       skipped: skippedCount,
       replies: okReplies.length,
+      repliesVerified,
+      likesFavToday: favSt.today,
       keywords,
       week,
     },
@@ -1160,11 +1247,26 @@ async function buildPond(config, limit = 120) {
       replyCap: Number(settings.guardDailyCap) || 0,
       likes: likeSt.today,
       likeCap: Number(settings.likePerDay) || 0,
+      favs: favSt.today,
+      favCap: Number(settings.favPerDay) || 0,
     },
     likes: {
       today: likeSt.today,
       perDay: Number(settings.likePerDay) || 0,
       likedMids: [...likeSt.liked],
+    },
+    favs: {
+      today: favSt.today,
+      perDay: Number(settings.favPerDay) || 0,
+      perRound: Number(settings.favPerRound) || 0,
+      favedMids: [...favSt.faved],
+    },
+    risk: {
+      cooling: Boolean(rk.cooling),
+      until: rk.until || '',
+      reason: rk.reason || '',
+      remainingMs: Number(rk.remainingMs) || 0,
+      cooldownMinutes: Number(settings.riskCooldownMinutes) || 30,
     },
     items,
     memory,
@@ -1187,7 +1289,7 @@ async function buildPond(config, limit = 120) {
     autoPaused: !!settings.autoPaused,
     quietHours: settings.quietHours || '',
   };
-  out.modelStatus = keyStatus(settings, { dataDir: dir });
+  out.modelStatus = keyStatus(settings, { dataDir: dir, profile: settings.modelProfile });
   if (accountError) out.accountError = accountError;
   return out;
 }
@@ -1316,10 +1418,24 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
       const b = body && typeof body === 'object' ? body : {}
       const { modelApiKey, clearModelKey: clearKey, ...rest } = b
       let keySaved = false
+      const cur = await loadSettings(dir)
       if (clearKey === true) await clearModelKey(dir)
       if (typeof modelApiKey === 'string' && modelApiKey.trim()) {
-        await setModelKey(dir, modelApiKey.trim(), rest.modelProvider)
+        // 密钥必须绑定到明确的非 auto 线路；auto 下走 DSH profile / ~/.dsh/.env，面板手填直接拒绝，
+        // 绝不允许写入「未记 provider」的密钥（否则会被任意 provider 误用）。
+        const requested = rest.modelProvider !== undefined ? rest.modelProvider : cur.modelProvider
+        if (!['qwen', 'zhipu', 'custom'].includes(requested)) {
+          return {
+            status: 400,
+            body: { error: '自动线路（auto）使用 DSH profile 与 ~/.dsh/.env 的密钥；要手填密钥请先把模型线路选为 Qwen / 智谱 / 自定义' },
+          }
+        }
+        await setModelKey(dir, modelApiKey.trim(), requested)
         keySaved = true
+      }
+      // 从明确的旧线路切到 auto 时：旧版未记 provider 的本地密钥先绑定回原线路，避免升级后自动线路误用别家
+      if (rest.modelProvider === 'auto' && ['qwen', 'zhipu', 'custom'].includes(cur.modelProvider)) {
+        try { bindUnboundModelKey(dir, cur.modelProvider) } catch { /* 迁移失败不阻塞设置保存；密钥仍只对原线路生效 */ }
       }
       const next = await saveSettings(dir, rest)
       stateCache = { at: 0, value: null }
@@ -1357,7 +1473,14 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
     '/__weibo/model/status': route(async () => {
       const dir = dataDirOf(config)
       const settings = await loadSettings(dir)
-      return { body: { ok: true, ...keyStatus(settings, { dataDir: dir }) } }
+      const ks = keyStatus(settings, { dataDir: dir, profile: settings.modelProfile })
+      return { body: { ok: true, ...ks } }
+    }),
+
+    '/__weibo/model/routes': route(async () => {
+      const dir = dataDirOf(config)
+      const settings = await loadSettings(dir)
+      return { body: routeStatus(settings, { dataDir: dir, profile: settings.modelProfile }) }
     }),
 
     '/__weibo/patrol': route(async () => {
@@ -1379,6 +1502,7 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
             fresh: r.fresh ?? 0,
             skipped: r.skipped ?? 0,
             liked: Array.isArray(r.liked) ? r.liked : [],
+            faved: Array.isArray(r.faved) ? r.faved : [],
             errors: Array.isArray(r.errors) ? r.errors : [],
           },
         }
@@ -1461,8 +1585,17 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
     '/__weibo/model/test': route(async () => {
       const dir = dataDirOf(config)
       const settings = await loadSettings(dir)
-      const r = await testModel(settings, { dataDir: dir })
-      return { body: { ok: true, reply: r.reply, provider: r.provider, model: r.model, ms: r.ms } }
+      const r = await testModel(settings, { dataDir: dir, profile: settings.modelProfile })
+      return {
+        body: {
+          ok: true,
+          reply: r.reply,
+          provider: r.provider,
+          model: r.model,
+          routeSource: r.routeSource || '',
+          ms: r.ms,
+        },
+      }
     }),
 
     '/__weibo/wake': route(async ({ body, req }) => {
@@ -1555,6 +1688,149 @@ function mountRoutes(server, config, locks = createLocks(), ctx = null) {
       await recordUndo(dir, { mid, ok: true })
       stateCache = { at: 0, value: null }
       return { body: { ok: true, mid } }
+    }),
+
+    // ── v0.5.0：收藏 / 风控 / 运行日志 / 月报归档 / 评论复核 ──
+
+    '/__weibo/fav': route(async ({ body }) => {
+      const mid = String(body?.mid ?? '').trim()
+      if (!mid) return { status: 400, body: { error: 'mid 必填' } }
+      const on = !(body?.on === false || body?.on === 'false' || body?.on === 0 || body?.on === '0')
+      const dir = dataDirOf(config)
+      const api = await getApi(config)
+      if (on) {
+        await api.favorite(mid)
+        await recordFav(dir, { mid, ok: true, reason: '面板手动收藏', rule: 'manual' })
+      } else {
+        await api.unfavorite(mid)
+        await recordFavUndo(dir, { mid, ok: true, reason: '面板手动取消收藏' })
+      }
+      stateCache = { at: 0, value: null }
+      return { body: { ok: true, mid, favorited: on } }
+    }),
+
+    '/__weibo/risk': route(async () => {
+      const dir = dataDirOf(config)
+      const settings = await loadSettings(dir)
+      const r = currentRisk(dir)
+      return {
+        body: {
+          ok: true,
+          cooling: Boolean(r.cooling),
+          until: r.until || '',
+          reason: r.reason || '',
+          remainingMs: Number(r.remainingMs) || 0,
+          cooldownMinutes: Number(settings.riskCooldownMinutes) || 30,
+        },
+      }
+    }),
+
+    '/__weibo/risk/clear': route(async () => {
+      const dir = dataDirOf(config)
+      clearRisk(dir, { by: 'manual' })
+      const r = currentRisk(dir)
+      stateCache = { at: 0, value: null }
+      return { body: { ok: true, risk: r } }
+    }),
+
+    '/__weibo/runlog': route(async ({ req }) => {
+      const url = new URL(req?.url ?? '/', 'http://localhost')
+      const nRaw = Number(url.searchParams.get('n') || 20)
+      const n = Math.max(1, Math.min(100, Number.isFinite(nRaw) ? Math.floor(nRaw) : 20))
+      const entries = await readRunLog(dataDirOf(config), { limit: n })
+      return { body: { ok: true, entries } }
+    }),
+
+    '/__weibo/archive': route(async ({ req }) => {
+      const dir = dataDirOf(config)
+      const url = new URL(req?.url ?? '/', 'http://localhost')
+      const month = String(url.searchParams.get('month') ?? '').trim()
+      const months = await listArchiveMonths(dir)
+      if (month) {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+          return { status: 400, body: { error: 'month 格式应为 YYYY-MM' } }
+        }
+        const r = await readArchive(dir, month)
+        return { body: { ok: true, months, month, content: r.content, exists: r.exists } }
+      }
+      const latest = months[0] || ''
+      const r = latest ? await readArchive(dir, latest) : { content: '', exists: false }
+      return { body: { ok: true, months, month: latest, content: r.content, exists: latest ? r.exists : false } }
+    }),
+
+    '/__weibo/guard/verify': route(async ({ body }) => {
+      const dir = dataDirOf(config)
+      const rawLimit = Number(body?.limit)
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 5
+      const st = await loadGuardState(dir)
+      const answered = st.answered && typeof st.answered === 'object' ? st.answered : {}
+      const all = Object.entries(answered)
+        .map(([commentId, v]) => ({ commentId, ...(v && typeof v === 'object' ? v : {}) }))
+        .filter((x) => x && typeof x === 'object')
+      // 未复核/复核未通过的优先，其次按回复时间降序
+      const prio = (x) => (x.verify && x.verify.ok === true ? 1 : 0)
+      all.sort((a, b) => prio(a) - prio(b) || String(b.at ?? '').localeCompare(String(a.at ?? '')))
+      const picked = all.slice(0, limit)
+      const api = await getApi(config)
+      const items = []
+      let checked = 0
+      let verified = 0
+      let missing = 0
+      let failed = 0
+      let skipped = 0
+      for (const a of picked) {
+        const commentId = String(a.commentId ?? '')
+        const mid = String(a.mid ?? '')
+        const replyId = String(a.replyId ?? '')
+        const text = String(a.text ?? '')
+        if (!replyId && !text.trim()) {
+          skipped++
+          items.push({ commentId, mid, replyId, ok: false, found: false, skipped: true })
+          continue
+        }
+        checked++
+        const at = new Date().toISOString()
+        try {
+          const vr = await api.verifyReply({ mid, commentId, replyId, text })
+          const verify = { ok: true, at, found: Boolean(vr?.found) }
+          answered[commentId] = { ...(answered[commentId] && typeof answered[commentId] === 'object' ? answered[commentId] : {}), verify }
+          verified++
+          if (!verify.found) missing++
+          await appendGuardLog(dir, {
+            ts: at,
+            type: 'verify',
+            mid,
+            commentId,
+            replyId,
+            ok: true,
+            found: verify.found,
+            manual: true,
+          })
+          items.push({ commentId, mid, replyId, ok: true, found: verify.found })
+        } catch (e) {
+          const msg = String(e?.message ?? e).slice(0, 200)
+          answered[commentId] = {
+            ...(answered[commentId] && typeof answered[commentId] === 'object' ? answered[commentId] : {}),
+            verify: { ok: false, at, error: msg },
+          }
+          failed++
+          await appendGuardLog(dir, {
+            ts: at,
+            type: 'verify',
+            mid,
+            commentId,
+            replyId,
+            ok: false,
+            error: msg,
+            manual: true,
+          }).catch(() => {})
+          items.push({ commentId, mid, replyId, ok: false, found: false, error: msg })
+        }
+      }
+      st.answered = answered
+      await saveGuardState(dir, st)
+      stateCache = { at: 0, value: null }
+      return { body: { ok: true, checked, verified, missing, failed, skipped, items } }
     }),
   }
 

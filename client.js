@@ -334,6 +334,31 @@ window.__ModuleLoader__.load({
   margin: 12px 0 2px; padding-top: 10px; border-top: 1px dashed var(--wt-border);
   font-size: 12px; font-weight: 700; color: var(--wt-sub);
 }
+
+/* v0.5.0 */
+.wt-riskbar {
+  margin-top: 10px; padding: 8px 12px; border-radius: 12px;
+  border: 1px solid rgba(180, 35, 24, 0.35); background: rgba(180, 35, 24, 0.08);
+  color: var(--wt-bad); font-size: 12.5px; display: flex; align-items: center;
+  gap: 10px; flex-wrap: wrap;
+}
+.wt-riskbar .wt-risktext { flex: 1 1 220px; min-width: 0; word-break: break-word; }
+.wt-route-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 3px 0; font-size: 12px; }
+.wt-route-row .wt-route-name { font-weight: 600; }
+.wt-route-row .wt-route-meta { color: var(--wt-faint); font-size: 11px; word-break: break-all; }
+.wt-badge.fav { background: rgba(217, 119, 6, 0.88); }
+.wt-logrow {
+  display: flex; flex-wrap: wrap; gap: 4px 8px; padding: 5px 0;
+  border-bottom: 1px dashed var(--wt-border); font-size: 11.5px; color: var(--wt-sub);
+}
+.wt-logrow:last-child { border-bottom: 0; }
+.wt-logrow .wt-logresult { flex: 1 1 200px; min-width: 0; word-break: break-word; color: var(--wt-text); }
+.wt-archive-pre {
+  white-space: pre-wrap; word-break: break-word; line-height: 1.65;
+  font-size: 12.5px; background: var(--wt-soft); border-radius: 10px;
+  padding: 10px 12px; margin-top: 8px; max-height: 420px; overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 `
 
     // ── 小工具 ──────────────────────────────────────────────
@@ -577,7 +602,7 @@ window.__ModuleLoader__.load({
     }
 
     // ── 历史墙卡片 ──────────────────────────────────────────
-    function HistCard({ item, canWrite, onLike, onUndo, onComment }) {
+    function HistCard({ item, canWrite, onLike, onUndo, onFav, onComment }) {
       const [imgErr, setImgErr] = React.useState(false)
       const [armed, setArmed] = React.useState(false)
 
@@ -588,6 +613,7 @@ window.__ModuleLoader__.load({
       const mid = String(item.mid ?? '')
       const picked = Boolean(item.picked)
       const liked = Boolean(item.liked)
+      const favorited = Boolean(item.favorited)
       const replied = Boolean(item.replied)
       const skipReason = String(item.skipReason || '') || '其他'
       const author = String(item.author || '未知')
@@ -612,9 +638,10 @@ window.__ModuleLoader__.load({
               ? h('span', { key: 'b', className: 'wt-badge ok' }, '已归档')
               : h('span', { key: 'b', className: 'wt-badge skip', title: '跳过原因：' + skipReason }, '跳过 · ' + skipReason),
           ),
-          (liked || replied)
+          (liked || favorited || replied)
             ? h('div', { key: 'r', className: 'wt-br' }, [
                 liked ? h('span', { key: 'lk', className: 'wt-badge liked' }, '已赞 ✓') : null,
+                favorited ? h('span', { key: 'fv', className: 'wt-badge fav' }, '已收藏') : null,
                 replied ? h('span', { key: 'rp', className: 'wt-badge replied' }, '已评') : null,
               ])
             : null,
@@ -651,6 +678,14 @@ window.__ModuleLoader__.load({
               onClick: () => { if (canWrite) onLike(mid) },
             }, '赞'),
         h('button', {
+          key: 'fav',
+          type: 'button',
+          className: 'wt-btn sm',
+          disabled: !canWrite,
+          title: canWrite ? (favorited ? '取消收藏' : '收藏') : '未登录时不能收藏',
+          onClick: () => { if (canWrite && onFav) onFav(mid, !favorited) },
+        }, favorited ? '取消收藏' : '收藏'),
+        h('button', {
           key: 'cm',
           type: 'button',
           className: 'wt-btn sm',
@@ -683,7 +718,7 @@ window.__ModuleLoader__.load({
     }
 
     // ── 历史页右列：守护记录 / 回复记录 / 鱼记得 ────────────
-    function SidePanel({ scans, replies, memory, fold, setFold }) {
+    function SidePanel({ scans, replies, memory, fold, setFold, onVerify, verifyBusy }) {
       const scanRows = (Array.isArray(scans) ? scans : []).map((s, i) => {
         const sk = (s && s.skipped && typeof s.skipped === 'object') ? s.skipped : {}
         const tip = '跳过：纯水 ' + numOf(sk.junk) + ' · 自己 ' + numOf(sk.self)
@@ -695,6 +730,20 @@ window.__ModuleLoader__.load({
         ])
       })
 
+      const verifyBadge = (r) => {
+        const v = r && r.verify
+        if (!v || typeof v !== 'object') {
+          return h('span', { key: 'v', className: 'wt-badge', title: '还没有复核' }, '未复核')
+        }
+        if (v.ok === true && v.found === true) {
+          return h('span', { key: 'v', className: 'wt-badge ok', title: '已复核：子评论列表里找到了这条回复' }, '已复核')
+        }
+        if (v.ok === true) {
+          return h('span', { key: 'v', className: 'wt-badge skip', title: '已复核：子评论列表里没找到（可能延迟或已删除）' }, '未找到')
+        }
+        return h('span', { key: 'v', className: 'wt-badge liked', title: '复核失败：' + String(v.error || '') }, '复核失败')
+      }
+
       const repRows = (Array.isArray(replies) ? replies : []).map((r, i) => {
         const quote = String((r && r.quote) || '')
         const q = quote.length > 26 ? quote.slice(0, 26) + '…' : quote
@@ -704,6 +753,7 @@ window.__ModuleLoader__.load({
         return h('div', { key: 'r' + i, className: 'wt-srow', title: tip || undefined }, [
           h('span', { key: 't', className: 'wt-time' }, hhmm(r && r.ts)),
           h('span', { key: 'x', className: 'wt-txt' }, String((r && r.uname) || '某人') + '「' + q + '」'),
+          verifyBadge(r),
           h('span', { key: 'k', className: ok ? 'wt-ok' : 'wt-bad' }, ok ? '✓' : '✕'),
         ])
       })
@@ -742,6 +792,19 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'wt-card' }, [
+        h('div', { key: 'va', className: 'wt-setrow', style: { paddingTop: 0 } }, [
+          h('span', { key: 'l', className: 'wt-setlab', style: { fontSize: 11.5 } }, [
+            '回复复核',
+            h('span', { key: 'h', className: 'wt-sethint' }, '检查回复是否真的出现在子评论列表里'),
+          ]),
+          h('button', {
+            key: 'b',
+            type: 'button',
+            className: 'wt-btn sm',
+            disabled: !!verifyBusy || !onVerify,
+            onClick: () => { if (onVerify && !verifyBusy) onVerify() },
+          }, verifyBusy ? '复核中…' : '复核最近回复'),
+        ]),
         h('div', { key: 'side', className: 'wt-side' }, [
           block('log', '守护记录', scanRows, '还没扫过'),
           block('reply', '回复记录', repRows, '还没有回复记录'),
@@ -779,7 +842,7 @@ window.__ModuleLoader__.load({
     }
 
     // ── 热门流页 ───────────────────────────────────────────
-    function FeedView({ st, loading, err, busy, onRetry, onLike, onComment }) {
+    function FeedView({ st, loading, err, busy, onRetry, onLike, onFav, onComment }) {
       if (!st) {
         if (loading) return h('div', { className: 'wt-card' }, h('div', { className: 'wt-empty' }, '热门流读取中…'))
         return h('div', { className: 'wt-card' }, [
@@ -816,6 +879,13 @@ window.__ModuleLoader__.load({
                     disabled: !canWrite || !mid,
                     onClick: () => { if (canWrite && mid) onLike(mid) },
                   }, '赞'),
+                  h('button', {
+                    key: 'fav', type: 'button', className: 'wt-btn sm',
+                    disabled: !canWrite || !mid,
+                    title: (p && p.favorited) ? '取消收藏' : '收藏',
+                    onClick: () => { if (canWrite && mid && onFav) onFav(mid, !(p && p.favorited)) },
+                  }, (p && p.favorited) ? '取消收藏' : '收藏'),
+                  (p && p.favorited) ? h('span', { key: 'fvb', className: 'wt-badge fav' }, '已收藏') : null,
                   h('button', {
                     key: 'cm', type: 'button', className: 'wt-btn sm',
                     disabled: !canWrite || !mid,
@@ -889,13 +959,24 @@ window.__ModuleLoader__.load({
       const [wakeMsg, setWakeMsg] = React.useState(null)
       const [wakeBusy, setWakeBusy] = React.useState(false)
       const [wakeLoading, setWakeLoading] = React.useState(false)
+      // v0.5.0：宿主线路自动发现 / 运行日志
+      const [routesInfo, setRoutesInfo] = React.useState(null)
+      const [routesBusy, setRoutesBusy] = React.useState(false)
+      const [routesErr, setRoutesErr] = React.useState('')
+      const [runlog, setRunlog] = React.useState(null)
+      const [runlogErr, setRunlogErr] = React.useState('')
+      const [runlogBusy, setRunlogBusy] = React.useState(false)
       const cfg = d.config || {}
       const pt = d.patrol || {}
+      const dd = d.daily || {}
+      const rk = d.risk || {}
       const dis = Boolean(busy) || !d
       const kwText = Array.isArray(cfg.keywords) ? cfg.keywords.join('\n') : String(cfg.keywords ?? '')
       const wlText = Array.isArray(cfg.guardWhitelist) ? cfg.guardWhitelist.join('\n') : String(cfg.guardWhitelist ?? '')
-      const provider = ['qwen', 'zhipu', 'custom'].includes(cfg.modelProvider) ? cfg.modelProvider : 'qwen'
-      const modelPlaceholder = provider === 'zhipu' ? 'glm-4-flash' : (provider === 'custom' ? '自定义模型名' : 'qwen-plus')
+      const provider = ['auto', 'qwen', 'zhipu', 'custom'].includes(cfg.modelProvider) ? cfg.modelProvider : 'auto'
+      const modelPlaceholder = provider === 'zhipu'
+        ? 'glm-4-flash'
+        : (provider === 'custom' ? '自定义模型名' : (provider === 'auto' ? '留空用线路默认' : 'qwen-plus'))
 
       const save = (patch, label) => onSave(patch, label)
 
@@ -928,6 +1009,44 @@ window.__ModuleLoader__.load({
         }
         return () => { alive = false }
       }, [d.modelStatus])
+
+      const loadRoutes = React.useCallback(async () => {
+        setRoutesBusy(true)
+        setRoutesErr('')
+        try {
+          const r = await fetch('/__weibo/model/routes')
+          const j = await r.json().catch(() => null)
+          if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status))
+          if (!j || typeof j !== 'object' || j.error) throw new Error((j && j.error) || '返回不是合法 JSON')
+          if (!j.ok) throw new Error('返回结构不对')
+          setRoutesInfo(j)
+        } catch (e) {
+          setRoutesErr('线路读取失败：' + errText(e))
+        } finally {
+          setRoutesBusy(false)
+        }
+      }, [])
+      React.useEffect(() => {
+        if (provider === 'auto' && !routesInfo && !routesBusy && !routesErr) loadRoutes()
+      }, [provider, routesInfo, routesBusy, routesErr, loadRoutes])
+
+      const loadRunlog = React.useCallback(async () => {
+        setRunlogBusy(true)
+        setRunlogErr('')
+        try {
+          const r = await fetch('/__weibo/runlog?n=20')
+          const j = await r.json().catch(() => null)
+          if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status))
+          if (!j || typeof j !== 'object' || j.error) throw new Error((j && j.error) || '返回不是合法 JSON')
+          if (!j.ok) throw new Error('返回结构不对')
+          setRunlog(Array.isArray(j.entries) ? j.entries : [])
+        } catch (e) {
+          setRunlogErr('运行日志读取失败：' + errText(e))
+        } finally {
+          setRunlogBusy(false)
+        }
+      }, [])
+      React.useEffect(() => { if (runlog === null && !runlogBusy && !runlogErr) loadRunlog() }, [runlog, runlogBusy, runlogErr, loadRunlog])
 
       const loadWake = React.useCallback(async () => {
         setWakeLoading(true)
@@ -1075,8 +1194,17 @@ window.__ModuleLoader__.load({
             const j = await postJson('/__weibo/model/test', {})
             const reply = String((j && j.reply) || '')
             const model = String((j && j.model) || '')
+            const rp = String((j && j.provider) || '')
+            const src = String((j && j.routeSource) || '')
+            const srcLabel = src === 'host-default'
+              ? '宿主默认'
+              : (src === 'discovered' ? '自动发现' : (src === 'preset' ? '预设' : (src === 'custom' ? '自定义' : '')))
             const ms = numOf(j && j.ms)
-            setModelTest({ ok: true, text: '模型回复：' + reply + ' · ' + model + ' · ' + ms + 'ms' })
+            setModelTest({
+              ok: true,
+              text: '模型回复：' + reply + ' · ' + (rp ? rp + '/' : '') + model
+                + (srcLabel ? ' · 来源：' + srcLabel : '') + ' · ' + ms + 'ms',
+            })
           } catch (e) {
             setModelTest({ ok: false, text: '测试失败：' + errText(e) })
           } finally {
@@ -1132,6 +1260,70 @@ window.__ModuleLoader__.load({
           setWakeBusy(false)
         }
       }
+
+      const srcLabelOf = (s) => {
+        if (s === 'host-default') return '宿主默认'
+        if (s === 'discovered') return '自动发现'
+        if (s === 'preset') return '预设'
+        if (s === 'custom') return '自定义'
+        return String(s || '')
+      }
+
+      // 自动线路区块（provider === 'auto' 时显示）
+      const autoRoutesBody = (() => {
+        if (routesErr) {
+          return h('div', { key: 'rerr', className: 'wt-bad', style: { fontSize: 11.5, wordBreak: 'break-word' } }, routesErr)
+        }
+        if (!routesInfo) {
+          return h('div', { key: 'rload', className: 'wt-empty' }, routesBusy ? '线路读取中…' : '线路读取中…')
+        }
+        const hd = routesInfo.hostDefault
+        const rts = Array.isArray(routesInfo.routes) ? routesInfo.routes : []
+        const rs = routesInfo.resolved
+        const rows = [
+          h('div', { key: 'hd', className: 'wt-route-row' }, [
+            h('span', { key: 'n', className: 'wt-route-name' }, '宿主默认'),
+            h('span', {
+              key: 'v',
+              className: hd && hd.provider ? 'wt-ok' : 'wt-faint',
+            }, hd && hd.provider ? (String(hd.provider) + (hd.model ? ' / ' + String(hd.model) : '')) : '未发现'),
+          ]),
+        ]
+        if (rts.length === 0) {
+          rows.push(h('div', { key: 'none', className: 'wt-empty' }, '未发现 DSH 线路定义（会回退到 Qwen / 智谱预设）'))
+        } else {
+          rows.push(h('div', { key: 'rts', className: 'wt-slist' }, rts.map((r, i) => h('div', {
+            key: 'r' + i,
+            className: 'wt-route-row',
+          }, [
+            h('span', { key: 'n', className: 'wt-route-name' }, String(r.displayName || r.provider) + '（' + String(r.provider) + '）'),
+            r.isHostDefault ? h('span', { key: 'hd', className: 'wt-badge ok' }, '宿主默认') : null,
+            !r.direct ? h('span', { key: 'nd', className: 'wt-badge skip', title: String(r.reason || '') }, '不支持直连') : null,
+            r.direct
+              ? h('span', { key: 'k', className: r.keyFound ? 'wt-ok' : 'wt-bad' }, r.keyFound ? '密钥 ✓' : '缺密钥')
+              : null,
+            h('span', { key: 'm', className: 'wt-route-meta' },
+              (Array.isArray(r.models) && r.models.length ? '模型 ' + r.models.map((m) => String(m && m.id ? m.id : '')).filter(Boolean).join(' / ') + ' · ' : '')
+              + (r.reason ? String(r.reason) : (r.apiKeyEnv ? '变量 ' + String(r.apiKeyEnv) : ''))),
+          ]))))
+        }
+        rows.push(h('div', { key: 'res', className: 'wt-route-row' }, [
+          h('span', { key: 'n', className: 'wt-route-name' }, '当前线路'),
+          rs
+            ? h('span', { key: 'v', className: 'wt-ok' },
+                String(rs.displayName || rs.provider) + '（' + String(rs.provider) + '） · ' + String(rs.model || '')
+                + ' · 来源 ' + srcLabelOf(rs.routeSource)
+                + (rs.keySource ? ' · 密钥 ' + (rs.keySource === 'data' ? '本地' : (rs.keySource === 'env' ? '环境变量' : (rs.keySource === 'dotenv' ? '~/.dsh/.env' : String(rs.keySource)))) : ''))
+            : h('span', { key: 'v', className: 'wt-bad' },
+                '未解析成功' + (routesInfo.error ? ' · ' + String(routesInfo.error) : '')),
+        ]))
+        const errs = Array.isArray(routesInfo.errors) ? routesInfo.errors.filter(Boolean) : []
+        if (errs.length) {
+          rows.push(h('div', { key: 'errs', className: 'wt-route-meta', style: { wordBreak: 'break-word' } },
+            '探测提示：' + errs.join('；')))
+        }
+        return h('div', { key: 'body' }, rows)
+      })()
 
       return h('div', null, [
         cfg._error
@@ -1299,45 +1491,67 @@ window.__ModuleLoader__.load({
         // 模型智能
         h('div', { key: 'model', className: 'wt-card wt-setcard' }, [
           h('h2', { key: 'h' }, '模型智能'),
-          h('div', { key: 'keystatus', className: 'wt-setblock' }, [
-            h('div', { key: 'ks', className: 'wt-setlab' }, [
-              '模型密钥',
-              h('span', { key: 'h', className: 'wt-sethint' },
-                modelStatus && modelStatus.found
-                  ? ('密钥：已检测到（来源 ' + (modelStatus.source === 'data' ? '本地' : (modelStatus.source === 'env' ? '环境变量' : (modelStatus.source === 'dotenv' ? '~/.dsh/.env' : '未知'))) + '）' + (modelStatus.keyEnv ? ' · 变量 ' + modelStatus.keyEnv : ''))
-                  : (modelStatus ? '密钥：未检测到' : '密钥状态读取中…')),
-            ]),
-            modelStatus && !modelStatus.found
-              ? h('div', { key: 'nokey', className: 'wt-bad', style: { fontSize: 12, marginTop: 2 } },
-                  '未检测到密钥：可在下面粘贴')
-              : null,
-            h('div', { key: 'row', className: 'wt-setrow' }, [
-              h('input', {
-                key: 'pw',
-                type: 'password',
-                className: 'wt-input wide',
-                placeholder: '粘贴 API Key（只存本机 data/model-secret.json）',
-                value: keyInput,
-                disabled: dis || keyBusy,
-                autoComplete: 'off',
-                onChange: (e) => setKeyInput(e.target.value),
-              }),
-              h('button', {
-                key: 'bsave',
-                type: 'button',
-                className: 'wt-btn',
-                disabled: dis || keyBusy,
-                onClick: saveModelKey,
-              }, keyBusy ? '处理中…' : '保存密钥'),
-              h('button', {
-                key: 'bclear',
-                type: 'button',
-                className: 'wt-btn',
-                disabled: dis || keyBusy,
-                onClick: clearStoredKey,
-              }, '清除已存密钥'),
-            ]),
-          ]),
+          ...(provider === 'auto'
+            ? [
+                h('div', { key: 'autoroutes', className: 'wt-setblock' }, [
+                  h('div', { key: 'hd', className: 'wt-setlab' }, [
+                    '自动线路（跟随宿主默认）',
+                    h('span', { key: 'h', className: 'wt-sethint' },
+                      '自动线路使用 DSH profile 里的线路与 ~/.dsh/.env 密钥；要手填密钥请选 Qwen/智谱/自定义'),
+                  ]),
+                  autoRoutesBody,
+                  h('div', { key: 'row', className: 'wt-setrow' }, [
+                    h('button', {
+                      key: 'rf',
+                      type: 'button',
+                      className: 'wt-btn',
+                      disabled: dis || routesBusy,
+                      onClick: loadRoutes,
+                    }, routesBusy ? '刷新中…' : '刷新宿主线路'),
+                  ]),
+                ]),
+              ]
+            : [
+                h('div', { key: 'keystatus', className: 'wt-setblock' }, [
+                  h('div', { key: 'ks', className: 'wt-setlab' }, [
+                    '模型密钥',
+                    h('span', { key: 'h', className: 'wt-sethint' },
+                      modelStatus && modelStatus.found
+                        ? ('密钥：已检测到（来源 ' + (modelStatus.source === 'data' ? '本地' : (modelStatus.source === 'env' ? '环境变量' : (modelStatus.source === 'dotenv' ? '~/.dsh/.env' : '未知'))) + '）' + (modelStatus.keyEnv ? ' · 变量 ' + modelStatus.keyEnv : ''))
+                        : (modelStatus ? '密钥：未检测到' : '密钥状态读取中…')),
+                  ]),
+                  modelStatus && !modelStatus.found
+                    ? h('div', { key: 'nokey', className: 'wt-bad', style: { fontSize: 12, marginTop: 2 } },
+                        '未检测到密钥：可在下面粘贴')
+                    : null,
+                  h('div', { key: 'row', className: 'wt-setrow' }, [
+                    h('input', {
+                      key: 'pw',
+                      type: 'password',
+                      className: 'wt-input wide',
+                      placeholder: '粘贴 API Key（只存本机 data/model-secret.json）',
+                      value: keyInput,
+                      disabled: dis || keyBusy,
+                      autoComplete: 'new-password',
+                      onChange: (e) => setKeyInput(e.target.value),
+                    }),
+                    h('button', {
+                      key: 'bsave',
+                      type: 'button',
+                      className: 'wt-btn',
+                      disabled: dis || keyBusy,
+                      onClick: saveModelKey,
+                    }, keyBusy ? '处理中…' : '保存密钥'),
+                    h('button', {
+                      key: 'bclear',
+                      type: 'button',
+                      className: 'wt-btn',
+                      disabled: dis || keyBusy,
+                      onClick: clearStoredKey,
+                    }, '清除已存密钥'),
+                  ]),
+                ]),
+              ]),
           h(SetCheck, {
             key: 'modelOn',
             label: '模型智能',
@@ -1349,11 +1563,27 @@ window.__ModuleLoader__.load({
           h(SetSelect, {
             key: 'modelProvider',
             label: '模型线路',
-            hint: '用本机 ~/.dsh/.env 里的密钥；不落盘、不打印 key',
+            hint: provider === 'auto'
+              ? '跟随 DSH 宿主默认线路；没有可直连线路时回退 Qwen / 智谱预设；不落盘、不打印 key'
+              : '用本机 ~/.dsh/.env 里的密钥；不落盘、不打印 key',
             value: provider,
-            options: [['qwen', 'Qwen（qwen）'], ['zhipu', '智谱（zhipu）'], ['custom', '自定义（custom）']],
+            options: [
+              ['auto', '跟随宿主默认（自动发现）'],
+              ['qwen', 'Qwen（qwen）'],
+              ['zhipu', '智谱（zhipu）'],
+              ['custom', '自定义（custom）'],
+            ],
             disabled: dis,
             onSave: (v) => save({ modelProvider: v }, '模型线路'),
+          }),
+          h(SetText, {
+            key: 'modelProfile',
+            label: 'DSH profile（留空自动探测）',
+            hint: '可选：指定要读取的 DSH profile 名，空 = 自动探测',
+            placeholder: '例如：desktop',
+            value: cfg.modelProfile ?? '',
+            disabled: dis,
+            onSave: (v) => save({ modelProfile: v }, 'DSH profile'),
           }),
           h(SetText, {
             key: 'modelName',
@@ -1703,6 +1933,14 @@ window.__ModuleLoader__.load({
             onChange: (v) => save({ guardOn: v }, '评论区守护'),
           }),
           h(SetCheck, {
+            key: 'verifyReplies',
+            label: '自动复核回复',
+            hint: '回复成功后立即复查子评论列表里有没有这条回复；复核失败不影响已成功的回复',
+            checked: cfg.verifyReplies !== false,
+            disabled: dis,
+            onChange: (v) => save({ verifyReplies: v }, '自动复核回复'),
+          }),
+          h(SetCheck, {
             key: 'guardOwnAll',
             label: '自己微博下不用 @ 也回',
             checked: !!cfg.guardOwnAll,
@@ -1824,6 +2062,106 @@ window.__ModuleLoader__.load({
             disabled: dis,
             onSave: (v) => save({ likePerDay: v }, '每天最多赞几条'),
           }),
+          h('div', { key: 'fav-h', className: 'wt-subhead' }, '收藏'),
+          h(SetCheck, {
+            key: 'favOn',
+            label: '收藏',
+            hint: '巡检时把判定值得赞的内容顺手收藏（独立于点赞开关）',
+            checked: !!cfg.favOn,
+            disabled: dis,
+            onChange: (v) => save({ favOn: v }, '收藏'),
+          }),
+          h(SetNum, {
+            key: 'favPerRound',
+            label: '每轮最多收藏几条',
+            value: cfg.favPerRound,
+            min: 0,
+            max: 999,
+            hint: '0 = 不限',
+            disabled: dis,
+            onSave: (v) => save({ favPerRound: v }, '每轮最多收藏几条'),
+          }),
+          h(SetNum, {
+            key: 'favPerDay',
+            label: '每天最多收藏几条',
+            value: cfg.favPerDay,
+            min: 0,
+            max: 9999,
+            hint: '0 = 不限',
+            disabled: dis,
+            onSave: (v) => save({ favPerDay: v }, '每天最多收藏几条'),
+          }),
+          h('div', { key: 'favtoday', className: 'wt-today-like' }, [
+            '今天已收藏 ',
+            h('b', { key: 'b' }, String(numOf(dd.favs)) + '/' + (numOf(dd.favCap) === 0 ? '不限' : String(numOf(dd.favCap)))),
+          ]),
+        ]),
+
+        // 风控（v0.5.0）
+        h('div', { key: 'risk', className: 'wt-card wt-setcard' }, [
+          h('h2', { key: 'h' }, '风控'),
+          h('div', { key: 'rk', className: 'wt-setblock' }, [
+            h('div', { key: 'lab', className: 'wt-setlab' }, [
+              '当前状态',
+              h('span', { key: 'h', className: 'wt-sethint' },
+                rk.cooling
+                  ? ('冷却中：' + String(rk.reason || '触发风控') + ' · 至 ' + hhmm(rk.until) + '（期间所有写操作暂停，读不受影响）')
+                  : '正常（未冷却）；触发风控后会自动暂停写操作，读操作不受影响'),
+            ]),
+          ]),
+          h(SetNum, {
+            key: 'riskCooldownMinutes',
+            label: '风控冷却分钟数',
+            value: cfg.riskCooldownMinutes ?? 30,
+            min: 1,
+            max: 1440,
+            hint: '1 ~ 1440 分钟；冷却中可在面板顶部点「解除冷却」',
+            disabled: dis,
+            onSave: (v) => save({ riskCooldownMinutes: v }, '风控冷却分钟数'),
+          }),
+        ]),
+
+        // 运行日志（v0.5.0）
+        h('div', { key: 'runlog', className: 'wt-card wt-setcard' }, [
+          h('h2', { key: 'h' }, '运行日志'),
+          h('div', { key: 'row', className: 'wt-setrow' }, [
+            h('span', { key: 'l', className: 'wt-setlab' }, [
+              '最近 20 条',
+              h('span', { key: 'h', className: 'wt-sethint' }, '每次巡检的时间、结果、耗时、点赞/收藏与错误（不含密钥）'),
+            ]),
+            h('button', {
+              key: 'rf',
+              type: 'button',
+              className: 'wt-btn sm',
+              disabled: runlogBusy,
+              onClick: loadRunlog,
+            }, runlogBusy ? '读取中…' : '刷新'),
+          ]),
+          runlogErr
+            ? h('div', { key: 'err', className: 'wt-bad', style: { fontSize: 11.5, wordBreak: 'break-word' } }, runlogErr)
+            : null,
+          runlog && runlog.length
+            ? h('div', { key: 'list', className: 'wt-slist' }, runlog.map((e, i) => {
+                const errs = Array.isArray(e && e.errors) ? e.errors.filter(Boolean) : []
+                const mdl = e && e.model && typeof e.model === 'object' ? e.model : null
+                return h('div', { key: 'lg' + i, className: 'wt-logrow' }, [
+                  h('span', { key: 't', className: 'wt-time' }, fmtWhen(e && e.ts)),
+                  h('span', { key: 'k' }, String((e && e.kind) || 'run') + (e && e.manual ? ' · 手动' : ' · 自动')),
+                  h('span', { key: 'r', className: 'wt-logresult' },
+                    String((e && e.result) || '')
+                    + (numOf(e && e.liked) ? ' · 赞 ' + numOf(e.liked) : '')
+                    + (numOf(e && e.faved) ? ' · 收藏 ' + numOf(e.faved) : '')),
+                  h('span', { key: 'd' }, numOf(e && e.durationMs) + 'ms'),
+                  mdl ? h('span', { key: 'm', className: 'wt-route-meta' }, String(mdl.provider || '') + '/' + String(mdl.model || '')) : null,
+                  errs.length
+                    ? h('span', { key: 'e', className: 'wt-bad', style: { flex: '1 1 100%', wordBreak: 'break-word' } },
+                        '错误：' + errs.join('；'))
+                    : null,
+                ])
+              }))
+            : (runlog && runlog.length === 0
+                ? h('div', { key: 'empty', className: 'wt-empty' }, '还没有运行记录')
+                : (!runlogErr ? h('div', { key: 'ld', className: 'wt-empty' }, '读取中…') : null)),
         ]),
       ])
     }
@@ -1845,9 +2183,17 @@ window.__ModuleLoader__.load({
       const [st, setSt] = React.useState(null)
       const [stLoading, setStLoading] = React.useState(false)
       const [stErr, setStErr] = React.useState('')
+      // v0.5.0
+      const [verifyBusy, setVerifyBusy] = React.useState(false)
+      const [archiveMonths, setArchiveMonths] = React.useState([])
+      const [archiveMonth, setArchiveMonth] = React.useState('')
+      const [archiveContent, setArchiveContent] = React.useState('')
+      const [archiveErr, setArchiveErr] = React.useState('')
+      const [archiveBusy, setArchiveBusy] = React.useState(false)
 
       const busyRef = React.useRef(false)
       const stTriedRef = React.useRef(false)
+      const archiveTriedRef = React.useRef(false)
       const toastTimer = React.useRef(null)
 
       React.useEffect(() => () => {
@@ -1908,6 +2254,32 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if ((tab === 'hot' || tab === 'feed') && !stTriedRef.current) loadState(false)
       }, [tab, loadState])
+
+      const loadArchive = React.useCallback(async (month) => {
+        setArchiveBusy(true)
+        setArchiveErr('')
+        try {
+          const q = month ? ('?month=' + encodeURIComponent(month)) : ''
+          const r = await fetch('/__weibo/archive' + q)
+          const j = await r.json().catch(() => null)
+          if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status))
+          if (!j || typeof j !== 'object' || j.error) throw new Error((j && j.error) || '返回不是合法 JSON')
+          if (!j.ok) throw new Error('返回结构不对')
+          setArchiveMonths(Array.isArray(j.months) ? j.months : [])
+          setArchiveMonth(String(j.month || ''))
+          setArchiveContent(String(j.content || ''))
+        } catch (e) {
+          setArchiveErr('归档读取失败：' + errText(e))
+        } finally {
+          setArchiveBusy(false)
+        }
+      }, [])
+      React.useEffect(() => {
+        if (tab === 'diary' && !archiveTriedRef.current) {
+          archiveTriedRef.current = true
+          loadArchive()
+        }
+      }, [tab, loadArchive])
 
       const acquire = () => {
         if (busyRef.current) return false
@@ -2077,6 +2449,63 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const favMid = async (mid, on) => {
+        if (!mid) return
+        if (!acquire()) {
+          showToast('warn', '上一步还在处理，稍后再试')
+          return
+        }
+        try {
+          try {
+            await postJson('/__weibo/fav', { mid, on: !!on })
+          } catch (e) {
+            throw new Error((on ? '收藏失败：' : '取消收藏失败：') + errText(e))
+          }
+          showToast('ok', on ? '✅ 已收藏' : '✅ 已取消收藏')
+          await loadPond(true)
+          if (stTriedRef.current) await loadState(true)
+        } catch (e) {
+          showToast('err', '❌ ' + errText(e))
+        } finally {
+          release()
+        }
+      }
+
+      const doGuardVerify = () => {
+        if (verifyBusy || busyRef.current) return
+        withBusy(async () => {
+          setVerifyBusy(true)
+          try {
+            let j
+            try {
+              j = await postJson('/__weibo/guard/verify', { limit: 5 })
+            } catch (e) {
+              throw new Error('复核失败：' + errText(e))
+            }
+            const text = '复核 ' + numOf(j && j.checked) + ' 条 · 已复核 ' + numOf(j && j.verified)
+              + '（未找到 ' + numOf(j && j.missing) + '）· 失败 ' + numOf(j && j.failed)
+              + ' · 跳过 ' + numOf(j && j.skipped)
+            const bad = numOf(j && j.failed) > 0
+            showToast(bad ? 'err' : 'ok', (bad ? '❌ ' : '✅ ') + text)
+            await loadPond(true)
+          } finally {
+            setVerifyBusy(false)
+          }
+        })
+      }
+
+      const clearRiskNow = () => {
+        withBusy(async () => {
+          try {
+            await postJson('/__weibo/risk/clear', {})
+          } catch (e) {
+            throw new Error('解除冷却失败：' + errText(e))
+          }
+          showToast('ok', '✅ 已解除风控冷却')
+          await loadPond(true)
+        })
+      }
+
       const commentMid = (mid) => {
         if (!mid || busyRef.current) return
         const raw = window.prompt('评论内容：', '')
@@ -2136,6 +2565,7 @@ window.__ModuleLoader__.load({
       const cfg = d.config || {}
       const stats = d.stats || {}
       const daily = d.daily || {}
+      const risk = d.risk || {}
       const patrol = d.patrol || {}
       const account = d.account || { login: false, uid: '', name: '' }
       const items = Array.isArray(d.items) ? d.items : []
@@ -2408,6 +2838,8 @@ window.__ModuleLoader__.load({
             h('div', { key: 'like', className: 'wt-today-like' }, [
               '今天已赞 ',
               h('b', { key: 'b' }, String(numOf(daily.likes)) + '/' + (likeCap === 0 ? '不限' : String(likeCap))),
+              ' · 今天已收藏 ',
+              h('b', { key: 'b2' }, String(numOf(daily.favs)) + '/' + (numOf(daily.favCap) === 0 ? '不限' : String(numOf(daily.favCap)))),
             ]),
           ]),
           h('div', { key: 'wall', className: 'wt-card' },
@@ -2447,6 +2879,7 @@ window.__ModuleLoader__.load({
                           canWrite: canWrite,
                           onLike: likeMid,
                           onUndo: undoMid,
+                          onFav: favMid,
                           onComment: commentMid,
                         })))
                       : null,
@@ -2461,6 +2894,8 @@ window.__ModuleLoader__.load({
             memory: memory,
             fold: fold,
             setFold: setFold,
+            onVerify: doGuardVerify,
+            verifyBusy: verifyBusy,
           }),
         ]),
       ])
@@ -2491,11 +2926,44 @@ window.__ModuleLoader__.load({
 
       // ── 日记页 ──
       const diaryText = (diary && diary.text) ? String(diary.text) : ''
-      const diaryTab = h('div', { key: 'diary', className: 'wt-card' }, [
-        h('h2', { key: 'h' }, '日记 · ' + String((diary && diary.date) || todayKey || '')),
-        diaryText
-          ? h('div', { key: 't', className: 'wt-diary' }, diaryText)
-          : h('div', { key: 'e', className: 'wt-empty' }, '今天还没写。等巡检跑一轮，日记就会自己写出来。'),
+      const diaryTab = h('div', { key: 'diary' }, [
+        h('div', { key: 'cur', className: 'wt-card' }, [
+          h('h2', { key: 'h' }, '日记 · ' + String((diary && diary.date) || todayKey || '')),
+          diaryText
+            ? h('div', { key: 't', className: 'wt-diary' }, diaryText)
+            : h('div', { key: 'e', className: 'wt-empty' }, '今天还没写。等巡检跑一轮，日记就会自己写出来。'),
+        ]),
+        h('div', { key: 'arc', className: 'wt-card', style: { marginTop: 12 } }, [
+          h('h2', { key: 'h' }, '月度归档'),
+          h('div', { key: 'row', className: 'wt-setrow' }, [
+            archiveMonths.length
+              ? h('div', { key: 'ms', className: 'wt-chips', style: { marginTop: 0 } }, archiveMonths.map((m) => h('button', {
+                  key: m,
+                  type: 'button',
+                  className: 'wt-chip' + (m === archiveMonth ? ' on' : ''),
+                  onClick: () => loadArchive(m),
+                }, String(m))))
+              : h('span', { key: 'e', className: 'wt-empty' }, archiveBusy ? '读取中…' : '还没有月报归档'),
+            h('button', {
+              key: 'rf',
+              type: 'button',
+              className: 'wt-btn sm',
+              disabled: archiveBusy,
+              onClick: () => loadArchive(archiveMonth || undefined),
+            }, archiveBusy ? '读取中…' : '刷新'),
+          ]),
+          archiveErr
+            ? h('div', { key: 'err', className: 'wt-bad', style: { fontSize: 11.5, wordBreak: 'break-word' } }, archiveErr)
+            : null,
+          archiveContent
+            ? h('pre', { key: 'c', className: 'wt-archive-pre' }, archiveContent)
+            : (archiveErr
+                ? null
+                : (archiveBusy
+                    ? h('div', { key: 'ld', className: 'wt-empty' }, '读取中…')
+                    : h('div', { key: 'empty', className: 'wt-empty' },
+                        archiveMonth ? ('「' + archiveMonth + '」没有归档内容') : '还没有归档'))),
+        ]),
       ])
 
       let content = null
@@ -2508,7 +2976,7 @@ window.__ModuleLoader__.load({
         })
         else if (tab === 'feed') content = h(FeedView, {
           key: 'feed', st: st, loading: stLoading, err: stErr, busy: busy,
-          onRetry: retryState, onLike: likeMid, onComment: commentMid,
+          onRetry: retryState, onLike: likeMid, onFav: favMid, onComment: commentMid,
         })
         else if (tab === 'post') content = h(PostView, {
           key: 'post', login: login, busy: busy, draft: draft, setDraft: setDraft,
@@ -2529,10 +2997,25 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const riskBanner = pond && risk.cooling
+        ? h('div', { key: 'riskbar', className: 'wt-riskbar', role: 'status' }, [
+            h('span', { key: 't', className: 'wt-risktext' },
+              '风控冷却中 · ' + String(risk.reason || '触发风控') + ' · 至 ' + hhmm(risk.until) + '（写操作已暂停，读不受影响）'),
+            h('button', {
+              key: 'c',
+              type: 'button',
+              className: 'wt-btn sm',
+              disabled: busy,
+              onClick: clearRiskNow,
+            }, '解除冷却'),
+          ])
+        : null
+
       return h('div', { className: 'wt' }, [
         h('style', { key: 'css' }, WT_CSS),
         h('div', { key: 'inner', className: 'wt-inner' }, [
           hero,
+          riskBanner,
           quick,
           toast
             ? h('div', { key: 'toast', className: 'wt-toast ' + toast.kind, role: 'status' }, toast.text)
