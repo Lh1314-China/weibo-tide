@@ -2,13 +2,14 @@
 
 把微博 H5 接口接进 DeepSeek Harness（DSH）的插件：在 DSH 里看热搜、刷热门流、发博、评论、私信、关注；还能定时巡检、记历史墙/记忆/日记、守评论区、用模型按口味挑内容并写一句价值判断，并把新消息唤醒到指定会话。
 
-- 版本：**0.5.2**（`package.json` 为准）；安装请用 `@latest`
+- 版本：**0.5.3**（`package.json` 为准）；安装请用 `@latest`
 - 仓库：<https://github.com/Lh1314-China/weibo-tide>
 - 许可：MIT
 
 v0.5.0 新增：模型线路自动发现 / 跟随宿主默认、风控熔断与收藏、日报按月归档、运行日志、评论复核。
 v0.5.1 修复：auto 线路面板在无可用线路时把正常响应误判为失败、`routeStatus` 与 `resolveModel` 对未绑定密钥口径一致、`auto` 下拒绝手填密钥并自动绑定旧密钥回原线路；评论复核兼容 `hotFlowChild` 实测的 `{ok:1,data:[...]}` 形状。
 v0.5.2 扫码体验：面板扫码轮询遇到单次网络抖动不再立刻中断（提示「网络抖动，继续等待…」，连续失败 3 次才停止并提示重试，等待约 3 分钟超时仍会停止）；重复点击「扫码登录」先清旧计时器，组件卸载清理保持；登录成功后刷新/通知不变。
+v0.5.3（2026-12-21）：DSH 0.3.0-rc.4 兼容性复查——临时加载成功、只读探针（`weibo_me`；login=false、cookies=5）无报错；插件保持禁用（能力关闭、不对外发内容）；含上次发布后本地已过单测的后续改动（`lib/guard.js`、`lib/inbox.js`：对外发声口径按 2026-12-20 定的口径写入模型提示，README 已同步声明）；会话控制器调用对齐 0.3.0 新签名，引擎下界提到 0.3.0-rc.4；发布卫生清理。
 
 ## 安装
 
@@ -18,7 +19,7 @@ dsh plugin --profile <你的 profile> add weibo-tide@latest
 dsh plugin --profile <你的 profile> add github:Lh1314-China/weibo-tide
 ```
 
-装完**重启 DSH**，左侧栏会出现「微博潮」。要求 Node.js ≥ 22、DSH `>=0.2.1-rc.2 <0.5.0`。
+装完**重启 DSH**，左侧栏会出现「微博潮」。要求 Node.js ≥ 22、DSH `>=0.3.0-rc.4 <0.5.0`。
 所有本地数据存在插件数据目录：默认 `$DSH_HOME/weibo-tide/`（未设 `DSH_HOME` 时为 `~/.dsh/weibo-tide/`），可在插件配置 `dataDir` 指定。**不放在 npm 包目录里**，升级或重装插件不会丢掉 cookie、设置与密钥。旧版放在 `<插件目录>/data/` 的数据会自动沿用。
 
 ## 第一次使用（三步）
@@ -89,7 +90,7 @@ dsh plugin --profile <你的 profile> add github:Lh1314-China/weibo-tide
 
 - 垃圾评论（纯表情、太短、纯水、广告）跳过；短问候「在吗 / 你好」与直接点名不算纯水。
 - 额度：每轮 `guardPerRound`、每天 `guardDailyCap`（0=不限），按本地日期跨天重置；失败不记已回、不占额度。
-- `smartReply` 开启后由模型生成回复（说明是小助手、不冒充号主、≤60 字）；失败自动回退模板并记 `aiError`。
+- `smartReply` 开启后由模型生成回复（≤60 字；不冒充号主本人；不主动披露是 AI，有人直接问再如实说；以第一人称真实感受和口吻、像普通人回话）；失败自动回退模板并记 `aiError`。对外发声口径详见文末「对外发声口径」。
 - 记录：`data/guard-log.jsonl`（scan / queue / reply / verify）与 `data/guard-state.json`（已回评论 id 最多留 2000 条；每条存 `{at, mid, replyId, text, verify}`）。
 - **评论复核**：回复成功时记录 `replyId`（接口返回的评论 id）与正文。`verifyReplies`（默认 `true`）开启时，回复后会立刻调 `GET /comments/hotFlowChild?cid=<评论id>&max_id=0&max_id_type=0` 子评论列表，按 `replyId`（没有则按清洗后的正文）查找回复是否仍在；结果写入 `guard-state.json.answered[id].verify` 与 `type:'verify'` 日志。复核失败或异常**不会**把已成功的回复变成失败、也不回滚 `repliesToday`；空评论列表（`ok:0` 空提示）按「未找到」处理，其它接口错误如实记失败。`verifyReplies=false` 只是跳过自动复核，手动复核仍可用：`POST /__weibo/guard/verify`（`limit` 1–20，默认 5；未复核的优先，其次按时间倒序；缺 `replyId`/`text` 计 skipped，单条失败计 failed 不中断），返回 `{ok, checked, verified, missing, failed, skipped, items}`（`checked = verified + failed`）。面板回复记录旁有复核状态徽标（已复核 / 未找到 / 复核失败 / 未复核）和「复核最近回复」按钮。
 
@@ -111,7 +112,7 @@ dsh plugin --profile <你的 profile> add github:Lh1314-China/weibo-tide
 
 - 线路：`auto`（默认，跟随宿主默认 / 自动发现，见下）、`qwen`（`qwen-plus`）、`zhipu`（`glm-4-flash`）、`custom`（自定义接口地址 / 模型名 / 密钥环境变量名）。
 - 所有模型调用失败/超时/坏 JSON 都会明说，不假装成功；错误文案会抹掉 API key。
-- AI 回复 / 日记只基于给到的数据，不编造事实；公开回复不冒充号主、不提真名。
+- AI 回复 / 日记只基于给到的数据，不编造事实；公开回复不冒充号主、不提真名；不主动披露是 AI（有人直接问再如实说）。
 
 ### 模型线路自动发现（`modelProvider='auto'`）
 
@@ -180,3 +181,9 @@ v0.5.0 新增设置项（旧 `settings.json` 缺字段会自动补默认）：`m
 - 评论复核依赖 `/comments/hotFlowChild` 子评论列表；刚发出的回复可能因延迟暂未出现在列表中而被标为「未找到」，可稍后手动复核。复核是只读操作，不触发写熔断。
 - 收藏/取消收藏依赖 `/api/statuses/createfav`、`destroyfav` 与 `{id, st}` 参数；接口变动时会如实报错。
 - 重启 DSH 后插件代码与面板改动才会完全生效。
+
+---
+
+## 对外发声口径（默认关；本机已禁用/暂停）
+
+模型生成的对外文本（回复 / 评论 / 发帖 / 私信等，**默认全部关闭**；本机复查时插件保持禁用、能力暂停）按 2026-12-20 定下的口径：**不主动披露是 AI（有人直接问再如实说）**；以第一人称的真实感受和口吻，像普通人随手写的，简单、短、口语、有具体反应；不用 AI 腔（不写「首先/其次/总之」、总结升华、客套空夸、排比）。该口径写在 `lib/guard.js` / `lib/inbox.js` 的模型提示里；不认同的话把所有自动 / 回复 / 发布开关保持关闭即可。
